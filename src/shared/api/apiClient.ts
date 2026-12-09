@@ -43,16 +43,28 @@ function readCookie(name: string): string | null {
 // One request for the CSRF cookie, shared by every write that starts while it runs.
 let csrfRequest: Promise<void> | null = null
 
-async function csrfToken(): Promise<string | null> {
-  if (!readCookie(CSRF_COOKIE)) {
-    csrfRequest ??= send('/auth/csrf', { method: 'GET', headers: {} })
-      .then(() => undefined)
+async function csrfToken(rejectedToken?: string): Promise<string> {
+  const currentToken = readCookie(CSRF_COOKIE)
+  if (currentToken && currentToken !== rejectedToken) return currentToken
+
+  if (!csrfRequest) {
+    csrfRequest = send('/auth/csrf', { method: 'GET', cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw await failure(response)
+        if (response.status !== 204 || !readCookie(CSRF_COOKIE)) {
+          throw new ApiError(response.status, 'CSRF_BOOTSTRAP_FAILED', 'La session ne peut pas être sécurisée. Réessayez.')
+        }
+      })
       .finally(() => {
         csrfRequest = null
       })
-    await csrfRequest
   }
-  return readCookie(CSRF_COOKIE)
+  await csrfRequest
+  const token = readCookie(CSRF_COOKIE)
+  if (!token) {
+    throw new ApiError(0, 'CSRF_BOOTSTRAP_FAILED', 'La session ne peut pas être sécurisée. Réessayez.')
+  }
+  return token
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
@@ -114,21 +126,32 @@ export async function apiFetch<T = void>(
   if (body !== undefined && !multipart) {
     headers['Content-Type'] = 'application/json'
   }
-  if (WRITE_METHODS.has(method)) {
-    const token = await csrfToken()
-    if (token) headers['X-XSRF-TOKEN'] = token
+  const write = WRITE_METHODS.has(method)
+  const token = write ? await csrfToken() : undefined
+  if (token) headers['X-XSRF-TOKEN'] = token
+  const requestBody = body === undefined ? undefined : multipart ? body : JSON.stringify(body)
+  let response = await send(path, { method, headers, body: requestBody })
+
+  if (!response.ok) {
+    const error = await failure(response)
+    if (!token || error.status !== 403 || error.code !== 'CSRF_REJECTED') throw error
+    // Spring's CSRF filter rejects this request before the application can process it.
+    const renewedToken = await csrfToken(token)
+    response = await send(path, {
+      method, headers: { ...headers, 'X-XSRF-TOKEN': renewedToken }, body: requestBody,
+    })
+    if (!response.ok) throw await failure(response)
   }
 
-  const response = await send(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : multipart ? body : JSON.stringify(body),
-  })
-
-  if (!response.ok) throw await failure(response)
-
   if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch (error) {
+    if (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name)) {
+      throw new ApiError(0, 'TIMEOUT', 'Le serveur met trop de temps à répondre. Veuillez réessayer.')
+    }
+    throw new ApiError(response.status, 'INVALID_RESPONSE', 'Le serveur a renvoyé une réponse inattendue.')
+  }
 }
 
 /** The file name the API suggests in Content-Disposition (`attachment; filename="x.csv"`), if any. */

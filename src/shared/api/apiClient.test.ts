@@ -184,3 +184,55 @@ test('does not fetch the CSRF cookie for a GET', async () => {
   await apiFetch('/auth/me')
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me'])
 })
+
+test('stops a write when the CSRF bootstrap fails', async () => {
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
+  fetchMock.mockResolvedValueOnce(new Response('Service unavailable', { status: 503 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({ status: 503 })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('stops a write when the bootstrap does not set the CSRF cookie', async () => {
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    code: 'CSRF_BOOTSTRAP_FAILED',
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('replays a write at most once after an explicit CSRF rejection', async () => {
+  const rejection = () => Response.json({ code: 'CSRF_REJECTED' }, { status: 403 })
+  fetchMock
+    .mockResolvedValueOnce(rejection())
+    .mockImplementationOnce(async () => {
+      document.cookie = 'XSRF-TOKEN=renewed'
+      return new Response(null, { status: 204 })
+    })
+    .mockResolvedValueOnce(rejection())
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    status: 403, code: 'CSRF_REJECTED',
+  })
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    '/api/auth/logout', '/api/auth/csrf', '/api/auth/logout',
+  ])
+  expect(fetchMock.mock.calls[2][1].headers['X-XSRF-TOKEN']).toBe('renewed')
+})
+
+test('never replays a write after a generic forbidden response', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 'FORBIDDEN' }, { status: 403 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    status: 403, code: 'FORBIDDEN',
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('reports HTML returned with a success status as an invalid API response', async () => {
+  fetchMock.mockResolvedValueOnce(new Response('<html></html>', { status: 200 }))
+
+  await expect(apiFetch('/auth/me')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+})

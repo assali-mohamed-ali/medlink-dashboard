@@ -219,3 +219,22 @@ test('requires explicit acceptance and sends the version returned by the API', a
   expect(register).toHaveBeenCalledWith(expect.objectContaining({ consentVersion: 'test-policy' }))
   expect(await screen.findByRole('heading', { name: 'Vérifiez votre boîte mail' })).toBeVisible()
 })
+
+test('shows that registration is closed when the consent endpoint reports a deliberate closure', async () => {
+  vi.mocked(authService.currentConsent).mockRejectedValueOnce(
+    new ApiError(503, 'CONSENT_UNAVAILABLE', 'Consentement indisponible'),
+  )
+  renderPage()
+
+  expect(await screen.findByText('Les inscriptions sont temporairement fermées.')).toBeVisible()
+  expect(submitButton()).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Réessayer' })).toBeNull()
+})
+
+test('lets the user retry a transient consent request failure', async () => {
+  vi.mocked(authService.currentConsent).mockRejectedValueOnce(new ApiError(503, 'UNKNOWN', 'Unavailable'))
+  renderPage()
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Réessayer' }))
+  expect(await screen.findByText('Texte de test')).toBeVisible()
+})
