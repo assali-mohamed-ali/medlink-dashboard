@@ -16,7 +16,7 @@ def check(name, condition, results):
     results[name] = "passed" if condition else "failed"
 
 
-def smoke(environment, results):
+def smoke(environment, expected_consent, results):
     origin = ORIGINS[environment]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -28,7 +28,7 @@ def smoke(environment, results):
         check("dashboard", navigation is not None and navigation.ok and page.url == origin + "/inscription", results)
         response = consent.value
         body = response.json()
-        if environment == "staging":
+        if expected_consent == "open":
             check("consent_open", response.status == 200 and body.get("required") is True
                   and bool(body.get("version")) and bool(body.get("text")), results)
         else:
@@ -61,16 +61,17 @@ def smoke(environment, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("environment", choices=ORIGINS)
+    parser.add_argument("--expected-consent", choices=("open", "closed"), required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     results = {}
     try:
-        smoke(args.environment, results)
+        smoke(args.environment, args.expected_consent, results)
     except Exception as error:
         # Playwright exception messages can contain request headers and cookies.
         results["execution"] = "failed"
         print(f"Smoke interrupted by {type(error).__name__}")
-    report = json.dumps({"environment": args.environment, "checks": results}, indent=2)
+    report = json.dumps({"environment": args.environment, "expected_consent": args.expected_consent, "checks": results}, indent=2)
     args.report.write_text(report + "\n", encoding="utf-8")
     print(report)
     return 0 if results and all(value == "passed" for value in results.values()) else 1
