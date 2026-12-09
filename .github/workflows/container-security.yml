@@ -268,8 +268,34 @@ jobs:
             --interval 30 \
             --token "$CROSS_REPO_TOKEN"
 
+  live-auth-smoke-staging:
+    needs: wait-for-api-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Chromium and Playwright
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Check live staging authentication contract
+        run: python scripts/ci/live-auth-smoke.py staging --report live-auth-smoke.json
+      - name: Upload redacted smoke results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-auth-staging-${{ github.run_id }}
+          path: live-auth-smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   deploy-prod-from-staging:
-    needs: [publish-and-attest, wait-for-api-staging]
+    needs: [publish-and-attest, live-auth-smoke-staging]
     if: success() && vars.AUTO_DEPLOY_PROD != 'false' && ((github.event_name == 'push' && github.ref == 'refs/heads/staging') || (github.event_name == 'workflow_dispatch' && inputs.target == 'staging' && github.ref == 'refs/heads/staging'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
