@@ -18,6 +18,7 @@ for needle in \
   'load-deploy-secrets' \
   'deploy-frontend' \
   'wait-for-api-staging' \
+  'live-auth-smoke-staging' \
   '--job deploy-staging' \
   '--job smoke-staging' \
   "vars.AUTO_DEPLOY_PROD != 'false'" \

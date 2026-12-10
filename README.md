@@ -228,3 +228,5 @@ workflow default to `SENTRY_URL=https://de.sentry.io`, which the repository vari
 | [api-MedLink](https://github.com/assali-mohamed-ali/api-MedLink) | the API: route contracts (`docs/sprints/sprint-2/plan.md` §4), dev environment |
 
 <p align="center"><sub>MedLink · project of the Labs Cyber Security and Coding module, ESPRIM 5CC1 · 2026–2027</sub></p>
+
+See the [branch and release policy](docs/branch-policy.md) for PR targets and promotions.
