@@ -40,6 +40,7 @@ def main():
         for tab in (page, other):
             tab.goto(args.origin + "/livez")
             tab.evaluate("""async () => {
+              window.originalFetch = window.fetch.bind(window);
               window.api = (await import('/_csrf-test-client.mjs')).apiFetch;
               window.token = () => document.cookie.split('; ')
                 .find(value => value.startsWith('XSRF-TOKEN='))?.split('=')[1];
@@ -127,12 +128,71 @@ def main():
         page.evaluate("releaseReplay()")
         cross_account = page.evaluate("""async () => {
           const denied = await pending;
+          window.fetch = originalFetch;
           return denied === 'AUTH_CONTEXT_CHANGED' && attempts.length === 2
             && attempts[0].context === attempts[1].context
             && attempts[1].status === 403 && (await fetch('/api/auth/me')).status === 200;
         }""")
+        def delayed_logout(transition, expected_session):
+            page.evaluate("""() => {
+              let waiting, release;
+              const gate = new Promise(resolve => { release = resolve });
+              window.writeWaiting = new Promise(resolve => { waiting = resolve });
+              window.releaseWrite = release;
+              window.delayedAttempts = 0;
+              window.fetch = async (url, options) => {
+                if (url === '/api/auth/logout') {
+                  delayedAttempts++;
+                  waiting();
+                  await gate;
+                }
+                return originalFetch(url, options);
+              };
+              window.delayedWrite = api('/auth/logout', { method: 'POST' }).then(
+                () => 'executed', error => error.code
+              );
+            }""")
+            page.evaluate("writeWaiting")
+            transition()
+            page.evaluate("releaseWrite()")
+            return page.evaluate("""async expected => {
+              const result = await delayedWrite;
+              window.fetch = originalFetch;
+              return result === 'AUTH_CONTEXT_CHANGED' && delayedAttempts === 1
+                && (await fetch('/api/auth/me')).status === expected;
+            }""", expected_session)
+
+        logged_out_while_pending = delayed_logout(
+            lambda: other.evaluate("api('/auth/logout', { method: 'POST' })"), 401)
+        anonymous_to_authenticated = delayed_logout(
+            lambda: login(other, os.environ["MEDLINK_CSRF_REPLACEMENT_EMAIL"]), 200)
+        ordinary_multipart_refusal = page.evaluate("""async () => {
+          const target = '/patients/00000000-0000-4000-8000-000000000001/documents';
+          const body = new FormData();
+          body.append('file', new Blob(['synthetic document']), 'synthetic.pdf');
+          let attempts = 0;
+          let formEncoded = false;
+          window.fetch = (url, options) => {
+            if (url === '/api' + target) {
+              attempts++;
+              formEncoded = options.body instanceof FormData && !options.headers['Content-Type'];
+            }
+            return originalFetch(url, options);
+          };
+          try {
+            await api(target, { method: 'POST', body });
+            return false;
+          } catch (error) {
+            return error.code === 'FORBIDDEN' && error.status === 403 && attempts === 1 && formEncoded;
+          } finally {
+            window.fetch = originalFetch;
+          }
+        }""")
         results = dict(same_session_replays=same_context, retryable_denial=retryable_denial,
-                       replacement_session_preserved=cross_account)
+                       replacement_session_preserved=cross_account,
+                       logout_while_pending=logged_out_while_pending,
+                       anonymous_transition=anonymous_to_authenticated,
+                       ordinary_multipart_refusal=ordinary_multipart_refusal)
         browser.close()
     print(results)
     return 0 if all(results.values()) else 1
