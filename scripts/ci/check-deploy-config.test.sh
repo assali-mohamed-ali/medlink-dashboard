@@ -28,6 +28,14 @@ for needle in \
     exit 1
   fi
 done
+for job in deploy-staging smoke-staging wait-for-api-staging; do
+  condition="$(awk -v job="$job" '$0 == "  " job ":" { active=1; next } active && /^    if:/ { print; exit }' "$workflow")"
+  if [[ "$condition" != *"github.ref == 'refs/heads/staging'"* \
+      || "$condition" == *"refs/heads/master"* || "$condition" == *"refs/heads/main"* ]]; then
+    echo "FAIL: $job must run only from the staging ref" >&2
+    exit 1
+  fi
+done
 grep -Fq 'fetch-vault-deploy-secrets.sh' .github/actions/load-deploy-secrets/action.yml || {
   echo "FAIL: the loader action must call the Vault helper" >&2
   exit 1
