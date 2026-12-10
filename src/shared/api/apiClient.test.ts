@@ -204,7 +204,7 @@ test('stops a write when the bootstrap does not set the CSRF cookie', async () =
 })
 
 test('replays a write at most once after an explicit CSRF rejection', async () => {
-  const rejection = () => Response.json({ code: 'CSRF_REJECTED' }, { status: 403 })
+  const rejection = () => Response.json({ code: 'CSRF_RETRY_SAME_CONTEXT' }, { status: 403 })
   fetchMock
     .mockResolvedValueOnce(rejection())
     .mockImplementationOnce(async () => {
@@ -214,12 +214,15 @@ test('replays a write at most once after an explicit CSRF rejection', async () =
     .mockResolvedValueOnce(rejection())
 
   await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
-    status: 403, code: 'CSRF_REJECTED',
+    status: 403, code: 'CSRF_RETRY_SAME_CONTEXT',
   })
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
     '/api/auth/logout', '/api/auth/csrf', '/api/auth/logout',
   ])
   expect(fetchMock.mock.calls[2][1].headers['X-XSRF-TOKEN']).toBe('renewed')
+  expect(fetchMock.mock.calls[2][1].headers['X-MedLink-Write-Context']).toBe(
+    fetchMock.mock.calls[0][1].headers['X-MedLink-Write-Context'],
+  )
 })
 
 test('never replays a write after a generic forbidden response', async () => {

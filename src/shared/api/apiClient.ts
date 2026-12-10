@@ -22,6 +22,8 @@ const SESSION_ENDED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED'])
 const TIMEOUT_MS = 15_000
 
 const CSRF_COOKIE = 'XSRF-TOKEN'
+const WRITE_CONTEXT_COOKIE = 'MEDLINK-WRITE-CONTEXT'
+const WRITE_CONTEXT_HEADER = 'X-MedLink-Write-Context'
 
 let unauthorizedHandler: ((error: ApiError) => void) | null = null
 
@@ -127,6 +129,8 @@ export async function apiFetch<T = void>(
     headers['Content-Type'] = 'application/json'
   }
   const write = WRITE_METHODS.has(method)
+  // Capture before the first await. Server validation also covers a cookie change during fetch.
+  if (write) headers[WRITE_CONTEXT_HEADER] = readCookie(WRITE_CONTEXT_COOKIE) ?? 'anonymous'
   const token = write ? await csrfToken() : undefined
   if (token) headers['X-XSRF-TOKEN'] = token
   const requestBody = body === undefined ? undefined : multipart ? body : JSON.stringify(body)
@@ -134,8 +138,9 @@ export async function apiFetch<T = void>(
 
   if (!response.ok) {
     const error = await failure(response)
-    if (!token || error.status !== 403 || error.code !== 'CSRF_REJECTED') throw error
-    // Spring's CSRF filter rejects this request before the application can process it.
+    if (!token || error.status !== 403 || error.code !== 'CSRF_RETRY_SAME_CONTEXT') throw error
+    // The API rejected this write before its controller and verified its original context.
+    // Keep that context on the replay even if another tab replaced the session cookie.
     const renewedToken = await csrfToken(token)
     response = await send(path, {
       method, headers: { ...headers, 'X-XSRF-TOKEN': renewedToken }, body: requestBody,

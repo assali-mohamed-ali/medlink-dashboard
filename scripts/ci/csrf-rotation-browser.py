@@ -31,67 +31,108 @@ def main():
                                  text=True, check=True, cwd=CLIENT.parents[3]).stdout
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page()
-        page.route(f"{args.origin}/_csrf-test-client.mjs", lambda route: route.fulfill(
+        context = browser.new_context()
+        page = context.new_page()
+        other = context.new_page()
+        context.route(f"{args.origin}/_csrf-test-client.mjs", lambda route: route.fulfill(
             status=200, content_type="text/javascript", body=client_code,
         ))
-        page.goto(args.origin + "/livez")
-        results = page.evaluate("""async ({ username, password }) => {
-            const { apiFetch } = await import('/_csrf-test-client.mjs');
-            const network = window.fetch.bind(window);
-            const csrfToken = () => document.cookie.split('; ')
+        for tab in (page, other):
+            tab.goto(args.origin + "/livez")
+            tab.evaluate("""async () => {
+              window.api = (await import('/_csrf-test-client.mjs')).apiFetch;
+              window.token = () => document.cookie.split('; ')
                 .find(value => value.startsWith('XSRF-TOKEN='))?.split('=')[1];
-            await network('/api/auth/csrf');
-            const initial = csrfToken();
-            const target = '/api/auth/verify-email/resend';
-            let release, waiting, settled, complete;
-            const gate = new Promise(resolve => { release = resolve });
-            const bothWaiting = new Promise(resolve => { waiting = resolve });
-            const bothSettled = new Promise(resolve => { complete = resolve });
-            const writes = [];
-            let rejected = 0;
-            window.fetch = async (url, options) => {
-              if (url !== target) return network(url, options);
-              const index = writes.push({ token: options.headers['X-XSRF-TOKEN'] }) - 1;
-              if (index < 2) {
-                if (writes.length === 2) waiting();
-                await gate;
-              }
-              const response = await network(url, options);
-              writes[index].status = response.status;
-              if (index < 2) {
-                writes[index].code = (await response.clone().json()).code;
-                if (++rejected === 2) complete();
-                await bothSettled;
-              }
-              return response;
-            };
-            const pending = Promise.allSettled([
-              apiFetch('/auth/verify-email/resend', { method: 'POST', body: { email: 'retry-one@example.invalid' } }),
-              apiFetch('/auth/verify-email/resend', { method: 'POST', body: { email: 'retry-two@example.invalid' } }),
-            ]);
-            await bothWaiting;
-            const login = await network('/api/auth/login', { method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-XSRF-TOKEN': initial },
-              body: JSON.stringify({ email: username, password }),
-            });
-            const cookieExpired = !csrfToken();
-            const authenticated = (await network('/api/auth/me')).status === 200;
-            release();
-            settled = await pending;
-            window.fetch = network;
-            const logout = await network('/api/auth/logout', { method: 'POST', headers: { 'X-XSRF-TOKEN': csrfToken() } });
-            return {
-              authenticated: login.status === 200 && authenticated,
-              cookieExpired,
-              bothRejected: writes.slice(0, 2).every(write => write.token === initial
-                && write.status === 403 && write.code === 'CSRF_REJECTED'),
-              bothReplayed: writes.length === 4 && writes.slice(2).every(write => write.token
-                && write.token !== initial && write.status === 202)
-                && settled.every(result => result.status === 'fulfilled'),
-              loggedOut: logout.status === 204 && !csrfToken() && (await network('/api/auth/me')).status === 401,
-            };
-        }""", {"username": username, "password": password})
+              window.rotateCsrf = async () => {
+                document.cookie = 'XSRF-TOKEN=; Max-Age=0; Path=/';
+                const response = await fetch('/api/auth/csrf');
+                if (response.status !== 204 || !token()) throw Error('CSRF bootstrap failed');
+              };
+            }""")
+
+        def login(tab, email):
+            tab.evaluate("""([email, password]) => api('/auth/login', {
+              method: 'POST', body: { email, password }
+            })""", [email, password])
+
+        login(page, username)
+        same_context = page.evaluate("""async () => {
+          await rotateCsrf();
+          const initial = token();
+          const network = window.fetch.bind(window);
+          const target = '/api/auth/verify-email/resend';
+          let release;
+          const gate = new Promise(resolve => { release = resolve });
+          let waiting;
+          const bothWaiting = new Promise(resolve => { waiting = resolve });
+          const writes = [];
+          window.fetch = async (url, options) => {
+            if (url !== target) return network(url, options);
+            const attempt = { token: options.headers['X-XSRF-TOKEN'] };
+            const first = writes.push(attempt) <= 2;
+            if (first) {
+              if (writes.length === 2) waiting();
+              await gate;
+            }
+            const response = await network(url, options);
+            attempt.status = response.status;
+            if (first) attempt.code = (await response.clone().json()).code;
+            return response;
+          };
+          const writesDone = Promise.allSettled(['one', 'two'].map(name =>
+            api('/auth/verify-email/resend', {
+              method: 'POST', body: { email: name + '@example.invalid' }
+            })));
+          await bothWaiting;
+          await rotateCsrf();
+          release();
+          const settled = await writesDone;
+          window.fetch = network;
+          return writes.length === 4 && writes.slice(0, 2).every(write =>
+            write.token === initial && write.status === 403 && write.code === 'CSRF_RETRY_SAME_CONTEXT')
+            && writes.slice(2).every(write => write.token !== initial && write.status === 202)
+            && settled.every(result => result.status === 'fulfilled');
+        }""")
+
+        page.evaluate("""() => {
+          const network = window.fetch.bind(window);
+          let release, rejected;
+          const gate = new Promise(resolve => { release = resolve });
+          window.replayDenied = new Promise(resolve => { rejected = resolve });
+          window.releaseReplay = release;
+          window.attempts = [];
+          window.fetch = async (url, options) => {
+            if (url !== '/api/auth/logout') return network(url, options);
+            const first = attempts.length === 0;
+            const attempt = { context: options.headers['X-MedLink-Write-Context'] };
+            attempts.push(attempt);
+            if (first) await rotateCsrf();
+            const response = await network(url, options);
+            attempt.status = response.status;
+            attempt.code = (await response.clone().json()).code;
+            if (first) {
+              rejected(attempt.code);
+              await gate;
+            }
+            return response;
+          };
+          window.pending = api('/auth/logout', { method: 'POST' }).then(
+            () => 'executed', error => error.code
+          );
+        }""")
+        retryable_denial = page.evaluate("replayDenied") == "CSRF_RETRY_SAME_CONTEXT"
+        other.evaluate("api('/auth/logout', { method: 'POST' })")
+        login(other, os.environ["MEDLINK_CSRF_REPLACEMENT_EMAIL"])
+        other.evaluate("rotateCsrf()")
+        page.evaluate("releaseReplay()")
+        cross_account = page.evaluate("""async () => {
+          const denied = await pending;
+          return denied === 'AUTH_CONTEXT_CHANGED' && attempts.length === 2
+            && attempts[0].context === attempts[1].context
+            && attempts[1].status === 403 && (await fetch('/api/auth/me')).status === 200;
+        }""")
+        results = dict(same_session_replays=same_context, retryable_denial=retryable_denial,
+                       replacement_session_preserved=cross_account)
         browser.close()
     print(results)
     return 0 if all(results.values()) else 1
