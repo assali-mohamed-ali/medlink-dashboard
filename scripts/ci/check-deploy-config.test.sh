@@ -20,9 +20,7 @@ for needle in \
   'wait-for-api-staging' \
   'live-auth-smoke-staging' \
   '--job deploy-staging' \
-  '--job smoke-staging' \
-  "vars.AUTO_DEPLOY_PROD != 'false'" \
-  'deploy-prod-from-staging'; do
+  '--job smoke-staging'; do
   if ! grep -Fq -- "$needle" "$workflow"; then
     echo "FAIL: $workflow must contain: $needle" >&2
     exit 1
@@ -40,4 +38,8 @@ grep -Fq 'fetch-vault-deploy-secrets.sh' .github/actions/load-deploy-secrets/act
   echo "FAIL: the loader action must call the Vault helper" >&2
   exit 1
 }
-echo "deploy config: staging gate, Vault fallback and automatic production deployment are wired"
+if grep -Eq '^  (deploy-prod|promote-staging-to-prod)|^[[:space:]]+environment: production' "$workflow"; then
+  echo "FAIL: independent production jobs must be absent" >&2
+  exit 1
+fi
+echo "deploy config: staging is gated and independent production jobs are absent"
