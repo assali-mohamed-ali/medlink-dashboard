@@ -71,3 +71,5 @@ Node 22 · React 19 · TypeScript 6 · Vite 8 · React Router 7 · Vitest 5. Use
 - Per task: a red test commit, then its green code commit; prefixed `feat:`, `fix:`, `test:`, `refactor:`, `docs:`, `chore:`, naming the ticket.
 - One PR per epic, to `master`, opened only when the whole epic is done and tested (no draft or early PR); template
   filled honestly; the code owner (@assali-mohamed-ali) reviews.
+
+See the [branch and release policy](docs/branch-policy.md) for PR targets and promotions.

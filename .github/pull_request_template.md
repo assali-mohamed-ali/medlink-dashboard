@@ -1,5 +1,7 @@
 ## Description
 
+<!-- Development PRs target master. Promotion PRs follow master → staging → prod. -->
+
 <!-- Ce que change la PR, pourquoi, et le ticket YouTrack (MLink-xx) -->
 
 ## Type de changement

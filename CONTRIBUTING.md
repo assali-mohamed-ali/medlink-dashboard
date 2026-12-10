@@ -121,3 +121,5 @@ These rules keep several people working on the same code without stepping on eac
   branch someone else works on.
 - YouTrack mirrors the work: *In Progress* when you start, *To Verify* when the task's commit is pushed green on the
   epic branch (with the commit link), *Done* when the epic PR is merged.
+
+See the [branch and release policy](docs/branch-policy.md) for PR targets and promotions.
