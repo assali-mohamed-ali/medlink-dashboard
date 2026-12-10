@@ -35,6 +35,7 @@ function patientChangingPassword(password: () => Promise<Response>) {
   fetchMock.mockImplementation((url: string) => {
     if (url === '/api/auth/me') return answer(200, { user: patient })
     if (url === '/api/auth/password') return password()
+    if (url === '/api/auth/csrf') document.cookie = 'XSRF-TOKEN=test-csrf'
     return answer(204)
   })
 }
@@ -53,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fetchMock.mockReset()
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
   vi.unstubAllGlobals()
 })
 
