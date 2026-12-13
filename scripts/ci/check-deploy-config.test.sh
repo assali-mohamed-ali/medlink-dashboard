@@ -17,16 +17,13 @@ for needle in \
   'cancel-in-progress: false' \
   'load-deploy-secrets' \
   'deploy-frontend' \
-  'wait-for-api-staging' \
-  'live-auth-smoke-staging' \
-  '--job deploy-staging' \
-  '--job smoke-staging'; do
+  'live-auth-smoke-staging'; do
   if ! grep -Fq -- "$needle" "$workflow"; then
     echo "FAIL: $workflow must contain: $needle" >&2
     exit 1
   fi
 done
-for job in deploy-staging smoke-staging wait-for-api-staging; do
+for job in deploy-staging smoke-staging; do
   condition="$(awk -v job="$job" '$0 == "  " job ":" { active=1; next } active && /^    if:/ { print; exit }' "$workflow")"
   if [[ "$condition" != *"github.ref == 'refs/heads/staging'"* \
       || "$condition" == *"refs/heads/master"* || "$condition" == *"refs/heads/main"* ]]; then
@@ -38,7 +35,7 @@ grep -Fq 'fetch-vault-deploy-secrets.sh' .github/actions/load-deploy-secrets/act
   echo "FAIL: the loader action must call the Vault helper" >&2
   exit 1
 }
-if grep -Eq '^  (deploy-prod|promote-staging-to-prod)|^[[:space:]]+environment: production' "$workflow"; then
+if grep -Eq '^  (deploy-prod|promote-staging-to-prod)|^[[:space:]]+environment: production|wait-for-staging.sh' "$workflow"; then
   echo "FAIL: independent production jobs must be absent" >&2
   exit 1
 fi

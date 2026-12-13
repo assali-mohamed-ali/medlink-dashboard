@@ -240,29 +240,8 @@ jobs:
           curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 \
             --output /dev/null "$BASE_URL/"
 
-  wait-for-api-staging:
-    needs: smoke-staging
-    if: success() && (github.ref == 'refs/heads/staging' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Wait for the API staging deploy and smoke test
-        env:
-          CROSS_REPO_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
-        run: |
-          bash .github/scripts/wait-for-staging.sh \
-            --repository assali-mohamed-ali/api-MedLink \
-            --workflow cd.yml \
-            --job deploy-staging \
-            --job smoke-staging \
-            --timeout 1800 \
-            --interval 30 \
-            --token "$CROSS_REPO_TOKEN"
-
   live-auth-smoke-staging:
-    needs: wait-for-api-staging
+    needs: smoke-staging
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
