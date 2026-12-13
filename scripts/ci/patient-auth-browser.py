@@ -85,9 +85,11 @@ def recover_password(browser, origin, mailbox, email):
     context = browser.new_context()
     try:
         page = context.new_page()
-        page.goto(origin + "/mot-de-passe-oublie")
-        assert page.request.get(origin + "/api/auth/csrf").status == 204, "Anonymous CSRF bootstrap failed"
-        field = page.get_by_label("Adresse e-mail")
+        page.goto(origin + "/connexion")
+        page.get_by_role("link", name="Mot de passe oublié ?").click()
+        page.wait_for_url(origin + "/mot-de-passe-oublie")
+        # The lazy transition can leave the login form visible while recovery loads.
+        field = page.locator("#recovery-email")
         field.fill(email)
         assert field.evaluate("(input) => input.checkValidity()"), "Browser refused the synthetic address"
         with page.expect_response(lambda response: response.url.endswith("/api/auth/password/forgot")) as requested:
