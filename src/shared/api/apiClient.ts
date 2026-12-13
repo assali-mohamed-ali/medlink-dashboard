@@ -24,6 +24,8 @@ const TIMEOUT_MS = 15_000
 const CSRF_COOKIE = 'XSRF-TOKEN'
 const WRITE_CONTEXT_COOKIE = 'MEDLINK-WRITE-CONTEXT'
 const WRITE_CONTEXT_HEADER = 'X-MedLink-Write-Context'
+const WRITE_CONTEXT_CONTRACT_HEADER = 'X-MedLink-Write-Context-Contract'
+const WRITE_CONTEXT_CONTRACT_VERSION = '1'
 
 let unauthorizedHandler: ((error: ApiError) => void) | null = null
 
@@ -45,9 +47,9 @@ function readCookie(name: string): string | null {
 // One request for the CSRF cookie, shared by every write that starts while it runs.
 let csrfRequest: Promise<void> | null = null
 
-async function csrfToken(rejectedToken?: string): Promise<string> {
+async function csrfToken(rejectedToken?: string, force = false): Promise<string> {
   const currentToken = readCookie(CSRF_COOKIE)
-  if (currentToken && currentToken !== rejectedToken) return currentToken
+  if (!force && currentToken && currentToken !== rejectedToken) return currentToken
 
   if (!csrfRequest) {
     csrfRequest = send('/auth/csrf', { method: 'GET', cache: 'no-store' })
@@ -71,12 +73,22 @@ async function csrfToken(rejectedToken?: string): Promise<string> {
 
 async function send(path: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(`/api${path}`, {
+    const response = await fetch(`/api${path}`, {
       ...init,
       credentials: 'same-origin',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
+    const contract = response.headers.get(WRITE_CONTEXT_CONTRACT_HEADER)
+    if (contract !== WRITE_CONTEXT_CONTRACT_VERSION && (response.ok || contract !== null)) {
+      throw new ApiError(
+        0,
+        'API_INCOMPATIBLE',
+        'Cette version de l’application n’est pas compatible avec le serveur. Rechargez la page ou contactez le support.',
+      )
+    }
+    return response
   } catch (error) {
+    if (error instanceof ApiError) throw error
     if (error instanceof DOMException && error.name === 'TimeoutError') {
       throw new ApiError(0, 'TIMEOUT', 'Le serveur met trop de temps à répondre. Veuillez réessayer.')
     }
@@ -129,6 +141,11 @@ export async function apiFetch<T = void>(
     headers['Content-Type'] = 'application/json'
   }
   const write = WRITE_METHODS.has(method)
+  if (write && !readCookie(WRITE_CONTEXT_COOKIE)) {
+    // The bootstrap publishes both the CSRF and the session-generation cookie; a write that
+    // starts before it would otherwise be bound to the literal "anonymous" generation.
+    await csrfToken(undefined, true)
+  }
   // Capture before the first await. Server validation also covers a cookie change during fetch.
   if (write) headers[WRITE_CONTEXT_HEADER] = readCookie(WRITE_CONTEXT_COOKIE) ?? 'anonymous'
   const token = write ? await csrfToken() : undefined
