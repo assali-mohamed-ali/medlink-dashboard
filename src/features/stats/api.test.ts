@@ -8,6 +8,7 @@ afterEach(() => {
 })
 
 function answer(response: Response) {
+  response.headers.set('X-MedLink-Write-Context-Contract', '1')
   const fetchMock = vi.fn().mockResolvedValue(response)
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock

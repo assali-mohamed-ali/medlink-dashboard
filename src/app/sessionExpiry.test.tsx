@@ -12,7 +12,10 @@ function answer(status: number, body?: unknown) {
   return Promise.resolve(
     new Response(body === undefined ? null : JSON.stringify(body), {
       status,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-MedLink-Write-Context-Contract': '1',
+      },
     }),
   )
 }
@@ -35,6 +38,10 @@ function patientChangingPassword(password: () => Promise<Response>) {
   fetchMock.mockImplementation((url: string) => {
     if (url === '/api/auth/me') return answer(200, { user: patient })
     if (url === '/api/auth/password') return password()
+    if (url === '/api/auth/csrf') {
+      document.cookie = 'XSRF-TOKEN=test-csrf'
+      document.cookie = 'MEDLINK-WRITE-CONTEXT=test-context'
+    }
     return answer(204)
   })
 }
@@ -53,6 +60,8 @@ beforeEach(() => {
 
 afterEach(() => {
   fetchMock.mockReset()
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
+  document.cookie = 'MEDLINK-WRITE-CONTEXT=; Max-Age=0'
   vi.unstubAllGlobals()
 })
 

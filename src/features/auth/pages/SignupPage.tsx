@@ -73,14 +73,19 @@ const API_FIELDS = [
 
 export default function SignupPage() {
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof currentConsent>>>()
-  const [policyFailed, setPolicyFailed] = useState(false)
+  const [policyFailure, setPolicyFailure] = useState<'closed' | 'unavailable'>()
   const [attempt, setAttempt] = useState(0)
   const [acceptedVersion, setAcceptedVersion] = useState<string>()
   useEffect(() => {
     let active = true
     currentConsent().then(
       (value) => { if (active) setPolicy(value) },
-      () => { if (active) setPolicyFailed(true) },
+      (error: unknown) => {
+        if (active) {
+          setPolicyFailure(error instanceof ApiError && error.status === 503 && error.code === 'CONSENT_UNAVAILABLE'
+            ? 'closed' : 'unavailable')
+        }
+      },
     )
     return () => { active = false }
   }, [attempt])
@@ -155,6 +160,12 @@ export default function SignupPage() {
       setSubmittedEmail(values.email.trim())
       setSuccess(true)
     } catch (error) {
+      if (error instanceof ApiError && error.status === 503 && error.code === 'CONSENT_UNAVAILABLE') {
+        setPolicy(undefined)
+        setAcceptedVersion(undefined)
+        setPolicyFailure('closed')
+        return
+      }
       if (!(error instanceof ApiError)) {
         setFormError(messageFor(error))
         return
@@ -593,11 +604,13 @@ export default function SignupPage() {
 
             <fieldset className="signup__section">
               <legend className="signup__section-label">Consentement</legend>
-              {policyFailed ? (
+              {policyFailure === 'closed' ? (
+                <p role="alert">Les inscriptions sont temporairement fermées.</p>
+              ) : policyFailure === 'unavailable' ? (
                 <>
                   <p role="alert">Le texte de consentement est indisponible.</p>
                   <button type="button" onClick={() => {
-                    setPolicyFailed(false)
+                    setPolicyFailure(undefined)
                     setAttempt(attempt + 1)
                   }}>Réessayer</button>
                 </>

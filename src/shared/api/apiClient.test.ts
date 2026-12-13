@@ -3,20 +3,30 @@ import { ApiError, apiFetch, setUnauthorizedHandler } from './apiClient'
 
 const fetchMock = vi.fn()
 
+const CONTRACT_HEADER = 'X-MedLink-Write-Context-Contract'
+
+// A successful answer from a compatible API (the API sets this on every /api response).
+function apiAnswer(body: BodyInit | null = null, init: ResponseInit = {}) {
+  const headers = new Headers(init.headers)
+  if (!headers.has(CONTRACT_HEADER)) headers.set(CONTRACT_HEADER, '1')
+  return new Response(body, { ...init, headers })
+}
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   document.cookie = 'XSRF-TOKEN=abc123'
+  document.cookie = 'MEDLINK-WRITE-CONTEXT=ctx-default'
 })
 
 afterEach(() => {
   fetchMock.mockReset()
   setUnauthorizedHandler(null)
   vi.unstubAllGlobals()
-  document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+  clearSessionCookies()
 })
 
 test('sends cookies and no CSRF header on a GET', async () => {
-  fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValue(apiAnswer(null, { status: 204 }))
   await apiFetch('/auth/csrf')
   const [url, init] = fetchMock.mock.calls[0]
   expect(url).toBe('/api/auth/csrf')
@@ -25,13 +35,48 @@ test('sends cookies and no CSRF header on a GET', async () => {
 })
 
 test('copies the XSRF cookie into the header on a POST', async () => {
-  fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValue(apiAnswer(null, { status: 204 }))
   await apiFetch('/auth/logout', { method: 'POST' })
   expect(fetchMock.mock.calls[0][1].headers['X-XSRF-TOKEN']).toBe('abc123')
 })
 
+test('sends the captured write context on a POST', async () => {
+  document.cookie = 'MEDLINK-WRITE-CONTEXT=ctx-42'
+  fetchMock.mockResolvedValue(apiAnswer(null, { status: 204 }))
+  await apiFetch('/auth/logout', { method: 'POST' })
+  expect(fetchMock.mock.calls[0][1].headers['X-MedLink-Write-Context']).toBe('ctx-42')
+})
+
+test('bootstraps a missing write-context cookie before capturing it', async () => {
+  clearSessionCookies()
+  fetchMock.mockImplementation(answerLikeTheApi)
+  await apiFetch('/auth/login', { method: 'POST', body: {} })
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/csrf', '/api/auth/login'])
+  expect(fetchMock.mock.calls[1][1].headers['X-MedLink-Write-Context']).toBe('ctx-fresh')
+})
+
+test('refuses a successful answer from an incompatible API', async () => {
+  fetchMock.mockResolvedValue(
+    new Response(JSON.stringify({ user: { id: 1 } }), { status: 200 }),
+  )
+  await expect(apiFetch('/auth/me')).rejects.toMatchObject({
+    status: 0,
+    code: 'API_INCOMPATIBLE',
+  })
+})
+
+test('refuses a response that advertises another contract version', async () => {
+  fetchMock.mockResolvedValue(
+    apiAnswer(JSON.stringify({ user: { id: 1 } }), {
+      status: 200,
+      headers: { [CONTRACT_HEADER]: '2' },
+    }),
+  )
+  await expect(apiFetch('/auth/me')).rejects.toMatchObject({ code: 'API_INCOMPATIBLE' })
+})
+
 test('sends a JSON body with the right content type', async () => {
-  fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValue(apiAnswer(null, { status: 204 }))
   await apiFetch('/auth/verify-email', {
     method: 'POST',
     body: { token: 'x' },
@@ -42,13 +87,13 @@ test('sends a JSON body with the right content type', async () => {
 })
 
 test('returns undefined on a 204', async () => {
-  fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+  fetchMock.mockResolvedValue(apiAnswer(null, { status: 204 }))
   await expect(apiFetch('/auth/csrf')).resolves.toBeUndefined()
 })
 
 test('returns the parsed JSON on a 200', async () => {
   fetchMock.mockResolvedValue(
-    new Response(JSON.stringify({ user: { id: 1 } }), { status: 200 }),
+    apiAnswer(JSON.stringify({ user: { id: 1 } }), { status: 200 }),
   )
   await expect(apiFetch('/auth/me')).resolves.toEqual({ user: { id: 1 } })
 })
@@ -149,18 +194,22 @@ test('gives up when the API does not answer in time', async () => {
   expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
 })
 
-function clearXsrfCookie() {
+function clearSessionCookies() {
   document.cookie = 'XSRF-TOKEN=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+  document.cookie = 'MEDLINK-WRITE-CONTEXT=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
 }
 
-// The API sets the XSRF-TOKEN cookie when /auth/csrf is called; the mock does the same
+// The API sets the XSRF-TOKEN and session-generation cookies when /auth/csrf is called; the mock does the same
 function answerLikeTheApi(url: string) {
-  if (url === '/api/auth/csrf') document.cookie = 'XSRF-TOKEN=fresh-token'
-  return Promise.resolve(new Response(null, { status: 204 }))
+  if (url === '/api/auth/csrf') {
+    document.cookie = 'XSRF-TOKEN=fresh-token'
+    document.cookie = 'MEDLINK-WRITE-CONTEXT=ctx-fresh'
+  }
+  return Promise.resolve(apiAnswer(null, { status: 204 }))
 }
 
 test('fetches the CSRF cookie before the first write when there is none', async () => {
-  clearXsrfCookie()
+  clearSessionCookies()
   fetchMock.mockImplementation(answerLikeTheApi)
   await apiFetch('/auth/login', { method: 'POST', body: {} })
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/csrf', '/api/auth/login'])
@@ -168,7 +217,7 @@ test('fetches the CSRF cookie before the first write when there is none', async 
 })
 
 test('fetches the CSRF cookie only once for parallel writes', async () => {
-  clearXsrfCookie()
+  clearSessionCookies()
   fetchMock.mockImplementation(answerLikeTheApi)
   await Promise.all([
     apiFetch('/auth/login', { method: 'POST' }),
@@ -179,8 +228,63 @@ test('fetches the CSRF cookie only once for parallel writes', async () => {
 })
 
 test('does not fetch the CSRF cookie for a GET', async () => {
-  clearXsrfCookie()
+  clearSessionCookies()
   fetchMock.mockImplementation(answerLikeTheApi)
   await apiFetch('/auth/me')
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/auth/me'])
+})
+
+test('stops a write when the CSRF bootstrap fails', async () => {
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
+  fetchMock.mockResolvedValueOnce(new Response('Service unavailable', { status: 503 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({ status: 503 })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('stops a write when the bootstrap does not set the CSRF cookie', async () => {
+  document.cookie = 'XSRF-TOKEN=; Max-Age=0'
+  fetchMock.mockResolvedValueOnce(apiAnswer(null, { status: 204 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    code: 'CSRF_BOOTSTRAP_FAILED',
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('replays a write at most once after an explicit CSRF rejection', async () => {
+  const rejection = () => Response.json({ code: 'CSRF_RETRY_SAME_CONTEXT' }, { status: 403 })
+  fetchMock
+    .mockResolvedValueOnce(rejection())
+    .mockImplementationOnce(async () => {
+      document.cookie = 'XSRF-TOKEN=renewed'
+      return apiAnswer(null, { status: 204 })
+    })
+    .mockResolvedValueOnce(rejection())
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    status: 403, code: 'CSRF_RETRY_SAME_CONTEXT',
+  })
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    '/api/auth/logout', '/api/auth/csrf', '/api/auth/logout',
+  ])
+  expect(fetchMock.mock.calls[2][1].headers['X-XSRF-TOKEN']).toBe('renewed')
+  expect(fetchMock.mock.calls[2][1].headers['X-MedLink-Write-Context']).toBe(
+    fetchMock.mock.calls[0][1].headers['X-MedLink-Write-Context'],
+  )
+})
+
+test('never replays a write after a generic forbidden response', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 'FORBIDDEN' }, { status: 403 }))
+
+  await expect(apiFetch('/auth/logout', { method: 'POST' })).rejects.toMatchObject({
+    status: 403, code: 'FORBIDDEN',
+  })
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('reports HTML returned with a success status as an invalid API response', async () => {
+  fetchMock.mockResolvedValueOnce(apiAnswer('<html></html>', { status: 200 }))
+
+  await expect(apiFetch('/auth/me')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
 })
