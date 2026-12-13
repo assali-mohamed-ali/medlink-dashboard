@@ -41,14 +41,17 @@ class StaticApp(SimpleHTTPRequestHandler):
 
 
 def install_fixtures(context, origin, role):
+    def fulfill(route, status=200, json=None):
+        route.fulfill(status=status, json=json, headers={"X-MedLink-Write-Context-Contract": "1"})
+
     def respond(route):
         path = urlsplit(route.request.url).path.removeprefix("/api")
         if route.request.method != "GET":
-            route.fulfill(status=405, json={"code": "METHOD_NOT_ALLOWED", "message": "Test en lecture seule"})
+            fulfill(route, 405, {"code": "METHOD_NOT_ALLOWED", "message": "Test en lecture seule"})
             return
         if path == "/auth/me":
             if role is None:
-                route.fulfill(status=401, json={"code": "UNAUTHENTICATED", "message": "Non connecté"})
+                fulfill(route, 401, {"code": "UNAUTHENTICATED", "message": "Non connecté"})
                 return
             data = {"user": {"id": "synthetic-user", "email": "test@example.invalid",
                              "firstName": "Test", "lastName": "Synthétique", "roles": [role]}}
@@ -74,9 +77,9 @@ def install_fixtures(context, origin, role):
                        "/patients/synthetic-user/documents", "/patients/synthetic-patient/documents"):
             data = EMPTY_PAGE
         else:
-            route.fulfill(status=404, json={"code": "NOT_FOUND", "message": "Fixture non définie"})
+            fulfill(route, 404, {"code": "NOT_FOUND", "message": "Fixture non définie"})
             return
-        route.fulfill(status=200, json=data)
+        fulfill(route, 200, data)
 
     def local_only(route):
         if route.request.url.startswith(origin + "/"):
